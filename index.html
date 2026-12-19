@@ -91,11 +91,11 @@ textarea{min-height:180px;resize:vertical}
 
 <section id="lib">
   <h1>Đọc sách</h1>
-  <p class="sub">Thêm sách bằng file PDF, EPUB, HTML, FB2, TXT, DOCX hoặc dán chữ. App tự nhớ trang bạn đang đọc.</p>
+  <p class="sub">Thêm sách bằng file PDF, EPUB, HTML, FB2, TXT, DOCX hoặc dán chữ. Trên máy tính: tải sách lên rồi bấm “Tải sang điện thoại”. Trên điện thoại: bấm “Nhận sách từ máy tính”.</p>
   <div id="notice" class="notice hidden"></div>
   <div class="row" style="margin:0 0 16px">
-    <button class="btn ghost" id="exportBtn">Sao lưu</button>
-    <button class="btn ghost" id="importBtn">Khôi phục</button>
+    <button class="btn ghost" id="exportBtn" title="Tải file chứa tất cả sách sang điện thoại">Tải sang điện thoại</button>
+    <button class="btn ghost" id="importBtn" title="Nhận file JSON đã tải từ máy tính">Nhận sách từ máy tính</button>
     <input type="file" id="importFile" accept=".json,application/json" class="hidden">
   </div>
   <div id="list"></div>
@@ -701,7 +701,7 @@ textarea{min-height:180px;resize:vertical}
     a.href = url; a.download = 'doc-sach-sao-luu-' + new Date().toISOString().slice(0,10) + '.json';
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(()=>URL.revokeObjectURL(url), 4000);
-    showNotice('Đã tạo file sao lưu gồm ' + books.length + ' cuốn. Hãy giữ file này ở nơi an toàn (Drive, iCloud, máy tính).');
+    showNotice('Đã tạo file chứa ' + books.length + ' cuốn. Gửi file JSON này sang điện thoại bằng Drive, email, Zalo hoặc Airdrop, rồi mở trang trên điện thoại và bấm “Nhận sách từ máy tính”.');
   });
   $('importBtn').addEventListener('click',()=>$('importFile').click());
   $('importFile').addEventListener('change', async e=>{
@@ -722,7 +722,7 @@ textarea{min-height:180px;resize:vertical}
       }
       await sSet('library', lib);
       renderLib();
-      showNotice('Đã khôi phục ' + added + ' cuốn' + (skipped ? ', bỏ qua ' + skipped + ' cuốn đã có sẵn.' : '.'));
+      showNotice('Đã nhận ' + added + ' cuốn' + (skipped ? ', bỏ qua ' + skipped + ' cuốn đã có sẵn.' : '.') + ' Đọc tiếp ngay trong thư viện.');
     }catch(err){
       showNotice('Không đọc được file sao lưu. Hãy chọn đúng file .json do chức năng Sao lưu tạo ra.');
     }
