@@ -91,7 +91,7 @@ textarea{min-height:180px;resize:vertical}
 
 <section id="lib">
   <h1>Đọc sách</h1>
-  <p class="sub">Thêm sách bằng cách tải file PDF, .txt hoặc dán chữ. App tự nhớ trang bạn đang đọc.</p>
+  <p class="sub">Thêm sách bằng file PDF, EPUB, HTML, FB2, TXT, DOCX hoặc dán chữ. App tự nhớ trang bạn đang đọc.</p>
   <div id="notice" class="notice hidden"></div>
   <div class="row" style="margin:0 0 16px">
     <button class="btn ghost" id="exportBtn">Sao lưu</button>
@@ -136,8 +136,8 @@ textarea{min-height:180px;resize:vertical}
     <h2>Thêm sách</h2>
     <label for="fTitle">Tên sách</label>
     <input type="text" id="fTitle" placeholder="Ví dụ: Dế Mèn phiêu lưu ký">
-    <label for="fFile">Tải file PDF hoặc .txt</label>
-    <input type="file" id="fFile" accept=".pdf,.txt,application/pdf,text/plain">
+    <label for="fFile">Tải file ebook</label>
+    <input type="file" id="fFile" accept=".pdf,.epub,.txt,.html,.htm,.xhtml,.fb2,.docx,application/pdf,application/epub+zip,text/plain,text/html,application/xml,text/xml,application/vnd.openxmlformats-officedocument.wordprocessingml.document">
     <div class="m" id="fStatus" style="font-size:14px;color:var(--muted);margin-top:6px"></div>
     <label for="fText">Hoặc dán nội dung sách vào đây</label>
     <textarea id="fText" placeholder="Dán chữ vào đây..."></textarea>
@@ -253,7 +253,7 @@ textarea{min-height:180px;resize:vertical}
     const box = $('list'); box.textContent = '';
     if(!lib.length){
       const d = document.createElement('div'); d.className='empty';
-      d.textContent = 'Chưa có sách nào. Bấm "Thêm sách" để dán chữ hoặc tải file .txt.';
+      d.textContent = 'Chưa có sách nào. Bấm "Thêm sách" để dán chữ hoặc tải file PDF/EPUB/TXT.';
       box.appendChild(d); return;
     }
     lib.forEach(b=>{
@@ -337,30 +337,173 @@ textarea{min-height:180px;resize:vertical}
     if(para) out.push(para);
     return out.join('\n\n');
   }
+  const JSZIP_SOURCES = [
+    'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js',
+    'https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js',
+    'https://unpkg.com/jszip@3.10.1/dist/jszip.min.js'
+  ];
+  async function loadJsZip(){
+    if(window.JSZip) return window.JSZip;
+    for(const src of JSZIP_SOURCES){
+      try{
+        await addScript(src);
+        if(window.JSZip) return window.JSZip;
+      }catch(e){}
+    }
+    throw new Error('load-jszip');
+  }
+  function stripHtml(html){
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    doc.querySelectorAll('script,style,noscript,nav,svg').forEach(el=>el.remove());
+    doc.querySelectorAll('br').forEach(br=>br.replaceWith('\n'));
+    doc.querySelectorAll('p,div,li,h1,h2,h3,h4,h5,h6,blockquote,section').forEach(el=>{
+      el.append('\n');
+    });
+    return normalize(doc.body ? doc.body.textContent : doc.documentElement.textContent);
+  }
+  function xmlText(xml, type){
+    const doc = new DOMParser().parseFromString(xml, type);
+    if(doc.querySelector('parsererror')) throw new Error('invalid-xml');
+    if(type === 'application/xml'){
+      const paragraphs = Array.from(doc.getElementsByTagNameNS('*','p'));
+      if(paragraphs.length){
+        return normalize(paragraphs.map(p=>{
+          return Array.from(p.getElementsByTagNameNS('*','p')).length ? '' : p.textContent;
+        }).filter(Boolean).join('\n\n'));
+      }
+    }
+    return normalize(doc.documentElement.textContent);
+  }
+  function resolveZipPath(base, href){
+    const parts = (base + '/' + decodeURIComponent(href.split('#')[0])).split('/');
+    const resolved = [];
+    parts.forEach(part=>{
+      if(!part || part === '.') return;
+      if(part === '..') resolved.pop();
+      else resolved.push(part);
+    });
+    return resolved.join('/');
+  }
+  async function epubToText(file, onProgress){
+    const JSZip = await loadJsZip();
+    const zip = await JSZip.loadAsync(await file.arrayBuffer());
+    const containerFile = zip.file('META-INF/container.xml');
+    if(!containerFile) throw new Error('invalid-epub');
+    const container = new DOMParser().parseFromString(await containerFile.async('text'), 'application/xml');
+    const rootfile = container.querySelector('rootfile');
+    const opfPath = rootfile ? rootfile.getAttribute('full-path') : null;
+    if(!opfPath) throw new Error('invalid-epub');
+    const opfFile = zip.file(opfPath);
+    if(!opfFile) throw new Error('invalid-epub');
+    const opfText = await opfFile.async('text');
+    const opf = new DOMParser().parseFromString(opfText, 'application/xml');
+    if(opf.querySelector('parsererror')) throw new Error('invalid-epub');
+    const opfDir = opfPath.includes('/') ? opfPath.slice(0, opfPath.lastIndexOf('/')) : '';
+    const manifest = {};
+    Array.from(opf.getElementsByTagNameNS('*','item')).forEach(item=>{
+      if(item.getAttribute('id') && item.getAttribute('href')){
+        manifest[item.getAttribute('id')] = item.getAttribute('href');
+      }
+    });
+    const chapterRefs = [];
+    Array.from(opf.getElementsByTagNameNS('*','itemref')).forEach(ref=>{
+      const id = ref.getAttribute('idref');
+      if(manifest[id]) chapterRefs.push(manifest[id]);
+    });
+    const chapters = chapterRefs.length ? chapterRefs : [];
+    if(!chapters.length){
+      zip.forEach((path, entry)=>{
+        if(!entry.dir && /\.(xhtml|html|htm)$/i.test(path)) chapters.push(path);
+      });
+    }
+    const out = [];
+    for(let i=0;i<chapters.length;i++){
+      onProgress(i+1, chapters.length);
+      let path = chapterRefs.length ? resolveZipPath(opfDir, chapters[i]) : chapters[i];
+      const chapter = zip.file(path) || zip.file(decodeURIComponent(path));
+      if(!chapter) continue;
+      const html = await chapter.async('text');
+      const text = stripHtml(html);
+      if(text) out.push(text);
+    }
+    if(!out.length) throw new Error('empty-epub');
+    return out.join('\n\n');
+  }
+  async function docxToText(file){
+    const JSZip = await loadJsZip();
+    const zip = await JSZip.loadAsync(await file.arrayBuffer());
+    const documentFile = zip.file('word/document.xml');
+    if(!documentFile) throw new Error('invalid-docx');
+    const xml = await documentFile.async('text');
+    const doc = new DOMParser().parseFromString(xml, 'application/xml');
+    if(doc.querySelector('parsererror')) throw new Error('invalid-docx');
+    const paragraphs = [];
+    Array.from(doc.getElementsByTagNameNS('*','p')).forEach(p=>{
+      const text = Array.from(p.getElementsByTagNameNS('*','t')).map(t=>t.textContent).join('');
+      if(text.trim()) paragraphs.push(text.trim());
+    });
+    if(!paragraphs.length) throw new Error('empty-docx');
+    return paragraphs.join('\n\n');
+  }
   $('fFile').addEventListener('change', async e=>{
     const f = e.target.files[0]; if(!f) return;
     const st = $('fStatus'); $('addErr').classList.add('hidden');
     if(!$('fTitle').value) $('fTitle').value = f.name.replace(/\.[^.]+$/,'');
     const isPdf = /\.pdf$/i.test(f.name) || f.type === 'application/pdf';
-    if(!isPdf){
+    const isEpub = /\.epub$/i.test(f.name) || f.type === 'application/epub+zip';
+    const isHtml = /\.(html?|xhtml)$/i.test(f.name) || /^text\/html$/i.test(f.type);
+    const isFb2 = /\.fb2$/i.test(f.name) || /(?:application|text)\/(?:xml)/i.test(f.type);
+    const isDocx = /\.docx$/i.test(f.name) || f.type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    const isMobi = /\.(mobi|azw|azw3)$/i.test(f.name);
+    if(isMobi){
+      st.textContent = '';
+      addErr('Định dạng MOBI/AZW chưa hỗ trợ đọc trực tiếp trong bản này. Hãy chuyển sang EPUB, PDF hoặc TXT rồi thử lại.');
+      return;
+    }
+    if(!isPdf && !isEpub && !isHtml && !isFb2 && !isDocx){
       const r = new FileReader();
-      r.onload = ()=>{ $('fText').value = r.result; st.textContent = 'Đã đọc xong file.'; };
-      r.readAsText(f,'utf-8'); return;
+      r.onload = ()=>{
+        $('fText').value = r.result;
+        st.textContent = 'Đã đọc xong file.';
+      };
+      r.onerror = ()=>addErr('Không đọc được file văn bản.');
+      r.readAsText(f,'utf-8');
+      return;
     }
     $('addSave').disabled = true;
     try{
-      st.textContent = 'Đang đọc PDF...';
-      const t = await pdfToText(f,(p,n)=>{ st.textContent = 'Đang đọc PDF: trang ' + p + ' / ' + n; });
+      let t = '';
+      if(isPdf){
+        st.textContent = 'Đang đọc PDF...';
+        t = await pdfToText(f,(p,n)=>{ st.textContent = 'Đang đọc PDF: trang ' + p + ' / ' + n; });
+      }else if(isEpub){
+        st.textContent = 'Đang đọc EPUB...';
+        t = await epubToText(f,(p,n)=>{ st.textContent = 'Đang đọc EPUB: chương ' + p + ' / ' + n; });
+      }else if(isHtml){
+        st.textContent = 'Đang đọc HTML...';
+        t = stripHtml(await f.text());
+      }else if(isFb2){
+        st.textContent = 'Đang đọc FB2...';
+        t = xmlText(await f.text(), 'application/xml');
+      }else if(isDocx){
+        st.textContent = 'Đang đọc DOCX...';
+        t = await docxToText(f);
+      }
       if(t.replace(/\s/g,'').length < 20){
         st.textContent = '';
-        addErr('PDF này không có chữ để đọc (có thể là bản scan dạng ảnh). App chưa nhận dạng được ảnh.');
+        addErr('File này không có đủ chữ để đọc. Có thể là bản scan dạng ảnh hoặc file bị mã hóa.');
       }else{
-        $('fText').value = t; st.textContent = 'Đã đọc xong PDF. Kiểm tra nội dung rồi bấm Lưu sách.';
+        $('fText').value = t;
+        const format = isPdf ? 'PDF' : isEpub ? 'EPUB' : isHtml ? 'HTML' : isFb2 ? 'FB2' : 'DOCX';
+        st.textContent = 'Đã đọc xong ' + format + '. Kiểm tra nội dung rồi bấm Lưu sách.';
       }
     }catch(err){
       st.textContent = '';
-      if(err && err.message === 'load') addErr('Không tải được bộ đọc PDF. Có thể điện thoại đang chặn hoặc mạng yếu. Hãy mở file này bằng trình duyệt (Chrome/Safari) thay vì trong khung xem trước, rồi thử lại.');
-      else addErr('Không đọc được PDF này (' + ((err && (err.message || err.name)) || 'lỗi không rõ') + '). File có thể bị khóa mật khẩu hoặc hỏng.');
+      if(err && err.message === 'load') addErr('Không tải được bộ đọc PDF. Có thể điện thoại đang chặn hoặc mạng yếu.');
+      else if(err && err.message === 'load-jszip') addErr('Không tải được bộ đọc EPUB/DOCX. Hãy kiểm tra mạng hoặc thử tải lại trang.');
+      else if(err && err.message === 'invalid-epub') addErr('File EPUB không hợp lệ hoặc bị hỏng.');
+      else if(err && err.message === 'empty-epub') addErr('EPUB này không có nội dung chữ hoặc chương đang bị mã hóa.');
+      else addErr('Không đọc được file ebook (' + ((err && (err.message || err.name)) || 'lỗi không rõ') + '). File có thể bị khóa mật khẩu hoặc hỏng.');
     }
     $('addSave').disabled = false;
   });
