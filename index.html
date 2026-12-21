@@ -86,6 +86,15 @@ textarea{min-height:180px;resize:vertical}
 .bm .go span{font-size:14px;color:var(--ink)}
 .bm .x{background:none;border:0;color:var(--muted);padding:0 10px}
 @media (prefers-reduced-motion:no-preference){.page{transition:opacity .12s}.page.swap{opacity:0}}
+
+/* Nghe đọc to */
+.tts{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.tts #ttsPlay{background:var(--accent);color:var(--on-accent);font-weight:600;border-radius:8px;border:0;padding:8px 14px;min-height:40px}
+.tts .rate{display:flex;align-items:center;gap:8px;flex:1;min-width:150px;font-size:13px;color:var(--muted)}
+.tts .rate input[type=range]{flex:1;min-width:80px;accent-color:var(--accent)}
+.tts .rate span{min-width:38px;text-align:right;font-variant-numeric:tabular-nums;color:var(--ink)}
+.tts select{flex:1 1 100%;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px;font:inherit;font-size:14px}
+.ttsmsg{font-size:13px;color:var(--muted)}
 </style>
 </head>
 <body>
@@ -122,6 +131,15 @@ textarea{min-height:180px;resize:vertical}
       <button class="ib" id="next" aria-label="Trang sau">›</button>
       <div class="n" id="pn"></div>
     </div>
+    <div class="tts" id="ttsBar">
+      <button class="ib" id="ttsPlay" aria-label="Nghe đọc to">▶ Nghe</button>
+      <label class="rate">Tốc độ
+        <input type="range" id="ttsRate" min="0.5" max="2" step="0.1" value="1" aria-label="Tốc độ đọc">
+        <span id="ttsRateVal">1,0x</span>
+      </label>
+      <select id="ttsVoice" class="hidden" aria-label="Chọn giọng đọc"></select>
+    </div>
+    <div class="ttsmsg hidden" id="ttsMsg"></div>
     <div class="tools">
       <div>
         <button class="ib" id="fMinus" aria-label="Giảm cỡ chữ">A−</button>
@@ -241,6 +259,9 @@ textarea{min-height:180px;resize:vertical}
     if(prefs){
       if(prefs.fontSize) fontSize = prefs.fontSize;
       if(prefs.theme) document.documentElement.setAttribute('data-theme', prefs.theme);
+      if(prefs.ttsRate) tts.rate = prefs.ttsRate;
+      if(prefs.ttsVoice) tts.voiceURI = prefs.ttsVoice;
+      ttsUI(); fillVoices();
     }
     const l = await sGet('library');
     lib = Array.isArray(l) ? l : [];
@@ -596,6 +617,7 @@ textarea{min-height:180px;resize:vertical}
     $('next').disabled = $('nextZ').disabled = pageIdx>=total-1;
     cur.offset = a;
     queueSave();
+    ttsOnRender(a,b);
   }
   function queueSave(){
     clearTimeout(saveTimer);
@@ -626,6 +648,7 @@ textarea{min-height:180px;resize:vertical}
   },{passive:true});
 
   $('back').addEventListener('click', async ()=>{
+    ttsStop();
     clearTimeout(saveTimer); await sSet('library', lib);
     $('reader').classList.add('hidden'); $('lib').classList.remove('hidden');
     cur = null; text = ''; starts = []; renderLib();
@@ -637,7 +660,7 @@ textarea{min-height:180px;resize:vertical}
     fontSize = Math.max(14, Math.min(30, fontSize + delta));
     $('page').style.fontSize = fontSize+'px';
     paginate(); pageIdx = pageOf(keep); render(false);
-    sSet('prefs', {fontSize, theme: document.documentElement.getAttribute('data-theme')});
+    savePrefs();
   }
   $('fMinus').addEventListener('click',()=>setFont(-1));
   $('fPlus').addEventListener('click',()=>setFont(1));
@@ -646,7 +669,7 @@ textarea{min-height:180px;resize:vertical}
     const isDark = root.getAttribute('data-theme')==='dark' || (!root.getAttribute('data-theme') && matchMedia('(prefers-color-scheme: dark)').matches);
     const next = isDark ? 'light' : 'dark';
     root.setAttribute('data-theme', next);
-    sSet('prefs', {fontSize, theme: next});
+    savePrefs(next);
   });
 
   // Dấu trang
@@ -727,6 +750,120 @@ textarea{min-height:180px;resize:vertical}
       showNotice('Không đọc được file sao lưu. Hãy chọn đúng file .json do chức năng Sao lưu tạo ra.');
     }
   });
+
+  // ===== Nghe đọc to =====
+  const tts = {on:false, rate:1, voiceURI:'', chunks:[], i:0, token:0, cur:null, total:1};
+  const synth = window.speechSynthesis;
+  const ttsOK = !!(synth && window.SpeechSynthesisUtterance);
+  let wl = null;
+  function savePrefs(theme){
+    sSet('prefs', {fontSize, theme: theme === undefined ? document.documentElement.getAttribute('data-theme') : theme, ttsRate: tts.rate, ttsVoice: tts.voiceURI});
+  }
+  async function wakeOn(){ try{ if('wakeLock' in navigator) wl = await navigator.wakeLock.request('screen'); }catch(e){} }
+  function wakeOff(){ try{ if(wl) wl.release(); }catch(e){} wl = null; }
+  document.addEventListener('visibilitychange',()=>{ if(document.visibilityState === 'visible' && tts.on) wakeOn(); });
+
+  function ttsMsg(m){ const e = $('ttsMsg'); if(!m){ e.classList.add('hidden'); return; } e.textContent = m; e.classList.remove('hidden'); }
+  function rateLabel(){ return tts.rate.toFixed(1).replace('.',',') + 'x'; }
+  function ttsUI(){
+    $('ttsPlay').textContent = tts.on ? '⏸ Dừng' : '▶ Nghe';
+    $('ttsPlay').setAttribute('aria-pressed', tts.on);
+    $('ttsRate').value = tts.rate; $('ttsRateVal').textContent = rateLabel();
+  }
+  function chunkText(t){
+    const out = [];
+    const push = c=>{
+      c = c.trim(); if(!c) return;
+      while(c.length > 260){
+        let cut = c.lastIndexOf(' ', 240); if(cut < 100) cut = 240;
+        out.push(c.slice(0,cut).trim()); c = c.slice(cut).trim();
+      }
+      if(c) out.push(c);
+    };
+    t.split('\n').forEach(line=>{
+      line = line.trim(); if(!line) return;
+      const parts = line.match(/[^.!?…。]+[.!?…。]*["”»)]*\s*/g) || [line];
+      let buf = '';
+      parts.forEach(p=>{
+        if(buf && (buf + p).length > 200){ push(buf); buf = p; } else buf += p;
+      });
+      push(buf);
+    });
+    return out;
+  }
+  function getVoices(){ try{ return synth.getVoices() || []; }catch(e){ return []; } }
+  function pickVoice(){
+    const vs = getVoices(); if(!vs.length) return null;
+    return vs.find(v=>v.voiceURI === tts.voiceURI) || vs.find(v=>/^vi/i.test(v.lang)) || null;
+  }
+  function fillVoices(){
+    const vs = getVoices(); const sel = $('ttsVoice');
+    if(!vs.length){ sel.classList.add('hidden'); return; }
+    const sorted = vs.slice().sort((a,b)=>(/^vi/i.test(b.lang)?1:0) - (/^vi/i.test(a.lang)?1:0));
+    sel.textContent = '';
+    sorted.forEach(v=>{
+      const o = document.createElement('option'); o.value = v.voiceURI; o.textContent = v.name + ' (' + v.lang + ')'; sel.appendChild(o);
+    });
+    const chosen = pickVoice(); if(chosen) sel.value = chosen.voiceURI;
+    sel.classList.remove('hidden');
+  }
+  function syncScroll(){
+    const el = $('page'); const max = el.scrollHeight - el.clientHeight; if(max <= 0) return;
+    let done = 0; for(let k=0; k<tts.i; k++) done += tts.chunks[k].length;
+    el.scrollTo({top: Math.round(max * done / Math.max(1,tts.total)), behavior:'smooth'});
+  }
+  function ttsSpeak(){
+    if(!tts.on || !ttsOK) return;
+    const mine = ++tts.token;
+    try{ synth.cancel(); }catch(e){}
+    if(tts.i >= tts.chunks.length){ ttsPageDone(); return; }
+    setTimeout(()=>{
+      if(mine !== tts.token || !tts.on) return;
+      const u = new SpeechSynthesisUtterance(tts.chunks[tts.i]);
+      const v = pickVoice();
+      u.lang = v ? v.lang : 'vi-VN'; if(v) u.voice = v;
+      u.rate = tts.rate;
+      u.onend = ()=>{ if(mine !== tts.token || !tts.on) return; tts.i++; ttsSpeak(); };
+      u.onerror = e=>{
+        if(mine !== tts.token) return;
+        if(e.error === 'canceled' || e.error === 'interrupted') return;
+        tts.on = false; wakeOff(); ttsUI(); ttsMsg('Không phát được giọng đọc (' + e.error + '). Hãy thử chọn giọng khác.');
+      };
+      tts.cur = u;           // giữ tham chiếu để trình duyệt không thu hồi
+      syncScroll();
+      synth.speak(u);
+    }, 40);
+  }
+  function ttsPageDone(){
+    if(pageIdx < starts.length - 1){ go(pageIdx + 1); }
+    else{ tts.on = false; wakeOff(); ttsUI(); ttsMsg('Đã đọc hết sách.'); }
+  }
+  function ttsOnRender(a,b){
+    tts.chunks = chunkText(text.slice(a,b));
+    tts.total = tts.chunks.reduce((n,c)=>n + c.length, 0) || 1;
+    tts.i = 0;
+    if(tts.on){ const mine = ++tts.token; try{ synth.cancel(); }catch(e){} setTimeout(()=>{ if(mine === tts.token) ttsSpeak(); }, 260); }
+  }
+  function ttsStop(){
+    tts.on = false; tts.token++; wakeOff();
+    try{ if(ttsOK) synth.cancel(); }catch(e){}
+    ttsUI();
+  }
+  $('ttsPlay').addEventListener('click',()=>{
+    if(!ttsOK){ ttsMsg('Trình duyệt này không hỗ trợ đọc thành tiếng. Hãy thử Chrome hoặc Safari.'); return; }
+    if(tts.on){ ttsStop(); return; }
+    ttsMsg('');
+    const vs = getVoices();
+    if(vs.length && !vs.some(v=>/^vi/i.test(v.lang))) ttsMsg('Máy chưa có giọng tiếng Việt, nên có thể đọc sai. Hãy tải giọng tiếng Việt trong phần Cài đặt giọng nói của điện thoại.');
+    if(tts.i >= tts.chunks.length) tts.i = 0;
+    tts.on = true; wakeOn(); ttsUI(); ttsSpeak();
+  });
+  $('ttsRate').addEventListener('input',e=>{ tts.rate = parseFloat(e.target.value); $('ttsRateVal').textContent = rateLabel(); });
+  $('ttsRate').addEventListener('change',()=>{ savePrefs(); if(tts.on) ttsSpeak(); });
+  $('ttsVoice').addEventListener('change',e=>{ tts.voiceURI = e.target.value; savePrefs(); if(tts.on) ttsSpeak(); });
+  if(ttsOK){ fillVoices(); synth.onvoiceschanged = fillVoices; }
+  else{ $('ttsPlay').disabled = true; }
+  ttsUI();
 
   init();
 })();
