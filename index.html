@@ -95,6 +95,13 @@ textarea{min-height:180px;resize:vertical}
 .tts .rate span{min-width:38px;text-align:right;font-variant-numeric:tabular-nums;color:var(--ink)}
 .tts select{flex:1 1 100%;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px;font:inherit;font-size:14px}
 .ttsmsg{font-size:13px;color:var(--muted)}
+
+/* Chế độ đọc liền */
+#flow{max-width:680px;margin:0 auto;padding:0 22px 80px;font-family:"Iowan Old Style",Palatino,"Palatino Linotype",Georgia,serif;line-height:1.7;color:var(--ink);min-height:100%}
+.flowbar{position:sticky;top:0;display:flex;align-items:center;gap:10px;padding:max(8px,env(safe-area-inset-top)) 0 8px;background:var(--bg);border-bottom:1px solid var(--line);font-family:system-ui,-apple-system,sans-serif;font-size:14px;color:var(--muted);z-index:2}
+#flow h1{font-size:22px;margin:18px 0 12px}
+#flow p{margin:0 0 .9em;overflow-wrap:anywhere}
+.flowend{text-align:center;margin-top:28px}
 </style>
 </head>
 <body>
@@ -145,8 +152,22 @@ textarea{min-height:180px;resize:vertical}
         <button class="ib" id="fMinus" aria-label="Giảm cỡ chữ">A−</button>
         <button class="ib" id="fPlus" aria-label="Tăng cỡ chữ">A+</button>
       </div>
+      <button class="ib" id="flowBtn" title="Hiện nhiều trang liền nhau để dùng với Đọc màn hình của iPhone">Đọc liền</button>
       <button class="ib" id="theme">Sáng / Tối</button>
     </div>
+  </div>
+</section>
+
+<section id="flow" class="hidden">
+  <div class="flowbar">
+    <button class="ib" id="flowBack">‹ Quay lại</button>
+    <span id="flowInfo"></span>
+  </div>
+  <h1 id="flowTitle"></h1>
+  <div id="flowText"></div>
+  <div class="flowend">
+    <button class="btn" id="flowMore">Đọc tiếp phần sau</button>
+    <button class="btn ghost hidden" id="flowDone">Đã hết sách. Quay lại</button>
   </div>
 </section>
 
@@ -792,14 +813,19 @@ textarea{min-height:180px;resize:vertical}
     return out;
   }
   function getVoices(){ try{ return synth.getVoices() || []; }catch(e){ return []; } }
+  function voiceScore(v){
+    return (/^vi/i.test(v.lang) ? 100 : 0) + (/natural|neural|online|premium|enhanced|siri/i.test(v.name) ? 20 : 0) + (/google/i.test(v.name) ? 10 : 0);
+  }
   function pickVoice(){
     const vs = getVoices(); if(!vs.length) return null;
-    return vs.find(v=>v.voiceURI === tts.voiceURI) || vs.find(v=>/^vi/i.test(v.lang)) || null;
+    const saved = vs.find(v=>v.voiceURI === tts.voiceURI); if(saved) return saved;
+    const best = vs.slice().sort((a,b)=>voiceScore(b) - voiceScore(a))[0];
+    return best && voiceScore(best) >= 100 ? best : null;
   }
   function fillVoices(){
     const vs = getVoices(); const sel = $('ttsVoice');
     if(!vs.length){ sel.classList.add('hidden'); return; }
-    const sorted = vs.slice().sort((a,b)=>(/^vi/i.test(b.lang)?1:0) - (/^vi/i.test(a.lang)?1:0));
+    const sorted = vs.slice().sort((a,b)=>voiceScore(b) - voiceScore(a));
     sel.textContent = '';
     sorted.forEach(v=>{
       const o = document.createElement('option'); o.value = v.voiceURI; o.textContent = v.name + ' (' + v.lang + ')'; sel.appendChild(o);
@@ -864,6 +890,52 @@ textarea{min-height:180px;resize:vertical}
   if(ttsOK){ fillVoices(); synth.onvoiceschanged = fillVoices; }
   else{ $('ttsPlay').disabled = true; }
   ttsUI();
+
+  // ===== Chế độ đọc liền (dùng với Đọc màn hình của iPhone) =====
+  const FLOW_CHARS = 60000;
+  const flow = {start:0, end:0, on:false};
+  function flowSetRange(start){
+    flow.start = start;
+    let end = Math.min(text.length, start + FLOW_CHARS);
+    if(end < text.length){ const cut = text.lastIndexOf('\n', end); if(cut > start + FLOW_CHARS*0.5) end = cut + 1; }
+    flow.end = end;
+  }
+  function flowRender(){
+    const box = $('flowText'); box.textContent = '';
+    text.slice(flow.start, flow.end).split('\n').forEach(line=>{
+      if(!line.trim()) return;
+      const p = document.createElement('p'); p.textContent = line; box.appendChild(p);
+    });
+    $('flowInfo').textContent = 'Từ trang ' + (pageOf(flow.start) + 1) + ' / ' + starts.length;
+    const last = flow.end >= text.length;
+    $('flowMore').classList.toggle('hidden', last);
+    $('flowDone').classList.toggle('hidden', !last);
+    window.scrollTo(0,0);
+  }
+  function flowExit(){
+    flow.on = false;
+    $('flow').classList.add('hidden'); $('reader').classList.remove('hidden');
+    pageIdx = pageOf(cur.offset || flow.start); render(false);
+  }
+  $('flowBtn').addEventListener('click',()=>{
+    if(!cur) return;
+    ttsStop();
+    flowSetRange(starts[pageIdx]);
+    $('flowTitle').textContent = cur.title;
+    $('flowText').style.fontSize = fontSize + 'px';
+    $('reader').classList.add('hidden'); $('flow').classList.remove('hidden');
+    flow.on = true; flowRender();
+  });
+  $('flowBack').addEventListener('click', flowExit);
+  $('flowDone').addEventListener('click', flowExit);
+  $('flowMore').addEventListener('click',()=>{ flowSetRange(flow.end); flowRender(); });
+  window.addEventListener('scroll',()=>{
+    if(!flow.on || !cur) return;
+    const max = document.documentElement.scrollHeight - window.innerHeight;
+    const frac = max > 0 ? Math.min(1, Math.max(0, window.scrollY / max)) : 0;
+    cur.offset = Math.floor(flow.start + frac * (flow.end - flow.start));
+    queueSave();
+  },{passive:true});
 
   init();
 })();
